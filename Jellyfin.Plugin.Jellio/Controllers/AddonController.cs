@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Net.Http;
 using System.Net.Mime;
@@ -167,22 +168,46 @@ public class AddonController : ControllerBase
                 return Enumerable.Empty<StreamDto>();
             }
 
-            return dto.MediaSources.Select(source =>
+            return dto.MediaSources.SelectMany(source =>
             {
-                var streamUrl = $"{baseUrl}/videos/{dto.Id}/stream?mediaSourceId={source.Id}&api_key={Uri.EscapeDataString(authToken)}&AudioCodec=aac&TranscodingMaxAudioChannels=2&CopyTimestamps=true";
-                LogBuffer.AddLog($"[Stream] Generated stream for {dto.Name} ({dto.Id}): {source.Name} - URL: {streamUrl}", LogLevel.Info);
-                return new StreamDto
+                var key = Uri.EscapeDataString(authToken);
+                var audio = source.MediaStreams?.FirstOrDefault(s => s.Type == MediaStreamType.Audio && s.Index == source.DefaultAudioStreamIndex)
+                    ?? source.MediaStreams?.FirstOrDefault(s => s.Type == MediaStreamType.Audio);
+                var audioCodec = audio?.Codec ?? string.Empty;
+                var result = new List<StreamDto>
                 {
-                    Url = streamUrl,
-                    Name = "Jellio",
-                    Description = source.Name,
+                    new StreamDto
+                    {
+                        Url = $"{baseUrl}/videos/{dto.Id}/stream?static=true&mediaSourceId={source.Id}&ApiKey={key}",
+                        Name = "Jellio",
+                        Description = $"{source.Name}\nOriginal file",
+                        BehaviorHints = new StreamBehaviorHints { NotWebReady = true, VideoSize = source.Size, Filename = Path.GetFileName(source.Path) },
+                    },
                 };
+                if (NeedsAudioConversion(audioCodec))
+                {
+                    result.Add(new StreamDto
+                    {
+                        Url = $"{baseUrl}/videos/{dto.Id}/stream?mediaSourceId={source.Id}&ApiKey={key}&AudioCodec=aac&TranscodingMaxAudioChannels=2&CopyTimestamps=true",
+                        Name = "Jellio",
+                        Description = $"{source.Name}\nAudio converted ({audioCodec.ToUpperInvariant()} to AAC stereo)",
+                        BehaviorHints = new StreamBehaviorHints { NotWebReady = true },
+                    });
+                }
+
+                LogBuffer.AddLog($"[Stream] {dto.Name} ({dto.Id}): {source.Name}, audio {audioCodec}, {result.Count} stream(s)", LogLevel.Info);
+                return result;
             });
         }).ToList();
 
         LogBuffer.AddLog($"[Stream] Returning {streams.Count} stream(s)", LogLevel.Info);
         return Ok(new { streams });
     }
+
+    private static bool NeedsAudioConversion(string codec) =>
+        codec.StartsWith("dts", StringComparison.OrdinalIgnoreCase)
+        || codec.Equals("truehd", StringComparison.OrdinalIgnoreCase)
+        || codec.Equals("mlp", StringComparison.OrdinalIgnoreCase);
 
     [HttpGet("manifest.json")]
     public IActionResult GetManifest([ConfigFromBase64Json] ConfigModel config)
