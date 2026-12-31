@@ -17,6 +17,8 @@ This fork is updated for **Jellyfin 12.x** (tested on 12.4.0). For Jellyfin 10.1
   
 - **Multiple Formats** - Supports various video codecs and quality options.
 
+- **Anime & TMDB IDs** - Titles opened from anime addons (Anime Kitsu: kitsu / mal / anilist / anidb ids) or the TMDB addon also get Jellio streams. Anime ids are mapped to TVDB / TMDB / IMDb with the [Fribb anime-lists](https://github.com/Fribb/anime-lists) mapping, cached in the plugin data folder and refreshed weekly. Reinstall the addon in Stremio after updating so it picks up the new id prefixes.
+
 
 ## How it Works:
 
