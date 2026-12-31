@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Net.Http;
 using System.Net.Mime;
@@ -167,22 +168,46 @@ public class AddonController : ControllerBase
                 return Enumerable.Empty<StreamDto>();
             }
 
-            return dto.MediaSources.Select(source =>
+            return dto.MediaSources.SelectMany(source =>
             {
-                var streamUrl = $"{baseUrl}/videos/{dto.Id}/stream?mediaSourceId={source.Id}&api_key={Uri.EscapeDataString(authToken)}&AudioCodec=aac&TranscodingMaxAudioChannels=2&CopyTimestamps=true";
-                LogBuffer.AddLog($"[Stream] Generated stream for {dto.Name} ({dto.Id}): {source.Name} - URL: {streamUrl}", LogLevel.Info);
-                return new StreamDto
+                var key = Uri.EscapeDataString(authToken);
+                var audio = source.MediaStreams?.FirstOrDefault(s => s.Type == MediaStreamType.Audio && s.Index == source.DefaultAudioStreamIndex)
+                    ?? source.MediaStreams?.FirstOrDefault(s => s.Type == MediaStreamType.Audio);
+                var audioCodec = audio?.Codec ?? string.Empty;
+                var result = new List<StreamDto>
                 {
-                    Url = streamUrl,
-                    Name = "Jellio",
-                    Description = source.Name,
+                    new StreamDto
+                    {
+                        Url = $"{baseUrl}/videos/{dto.Id}/stream?static=true&mediaSourceId={source.Id}&ApiKey={key}",
+                        Name = "Jellio",
+                        Description = $"{source.Name}\nOriginal file",
+                        BehaviorHints = new StreamBehaviorHints { NotWebReady = true, VideoSize = source.Size, Filename = Path.GetFileName(source.Path) },
+                    },
                 };
+                if (NeedsAudioConversion(audioCodec))
+                {
+                    result.Add(new StreamDto
+                    {
+                        Url = $"{baseUrl}/videos/{dto.Id}/stream?mediaSourceId={source.Id}&ApiKey={key}&AudioCodec=aac&TranscodingMaxAudioChannels=2&CopyTimestamps=true",
+                        Name = "Jellio",
+                        Description = $"{source.Name}\nAudio converted ({audioCodec.ToUpperInvariant()} to AAC stereo)",
+                        BehaviorHints = new StreamBehaviorHints { NotWebReady = true },
+                    });
+                }
+
+                LogBuffer.AddLog($"[Stream] {dto.Name} ({dto.Id}): {source.Name}, audio {audioCodec}, {result.Count} stream(s)", LogLevel.Info);
+                return result;
             });
         }).ToList();
 
         LogBuffer.AddLog($"[Stream] Returning {streams.Count} stream(s)", LogLevel.Info);
         return Ok(new { streams });
     }
+
+    private static bool NeedsAudioConversion(string codec) =>
+        codec.StartsWith("dts", StringComparison.OrdinalIgnoreCase)
+        || codec.Equals("truehd", StringComparison.OrdinalIgnoreCase)
+        || codec.Equals("mlp", StringComparison.OrdinalIgnoreCase);
 
     [HttpGet("manifest.json")]
     public IActionResult GetManifest([ConfigFromBase64Json] ConfigModel config)
@@ -236,7 +261,7 @@ public class AddonController : ControllerBase
                 },
             },
             types = new[] { "movie", "series" },
-            idPrefixes = new[] { "tt", "jellio" },
+            idPrefixes = new[] { "tt", "jellio", "tmdb" }.Concat(AnimeMapping.Prefixes).ToArray(),
             contactEmail = "support@jellio.stream",
             behaviorHints = new { configurable = true },
             catalogs,
@@ -524,5 +549,145 @@ public class AddonController : ControllerBase
 
         LogBuffer.AddLog($"[Stream] Returning streams for {episodeItems.Count} episode(s)", LogLevel.Info);
         return GetStreamsResult(userId, episodeItems, config.AuthToken);
+    }
+
+    [HttpGet("stream/movie/tmdb:{tmdbId:int}.json")]
+    public IActionResult GetStreamTmdbMovie([ConfigFromBase64Json] ConfigModel config, int tmdbId)
+    {
+        var userId = (Guid)HttpContext.Items["JellioUserId"]!;
+        var user = _userManager.GetUserById(userId);
+        if (user == null)
+        {
+            return Unauthorized();
+        }
+
+        var ids = new Dictionary<string, string> { ["Tmdb"] = tmdbId.ToString(CultureInfo.InvariantCulture) };
+        var items = _libraryManager.GetItemList(new InternalItemsQuery(user) { IncludeItemTypes = [BaseItemKind.Movie], HasAnyProviderId = ids });
+        return GetStreamsResult(userId, items, config.AuthToken);
+    }
+
+    [HttpGet("stream/series/tmdb:{tmdbId:int}:{seasonNum:int}:{episodeNum:int}.json")]
+    public IActionResult GetStreamTmdbTv([ConfigFromBase64Json] ConfigModel config, int tmdbId, int seasonNum, int episodeNum)
+    {
+        var userId = (Guid)HttpContext.Items["JellioUserId"]!;
+        var user = _userManager.GetUserById(userId);
+        if (user == null)
+        {
+            return Unauthorized();
+        }
+
+        var ids = new Dictionary<string, string> { ["Tmdb"] = tmdbId.ToString(CultureInfo.InvariantCulture) };
+        return GetStreamsResult(userId, FindEpisodes(user, ids, seasonNum, episodeNum), config.AuthToken);
+    }
+
+    [HttpGet("stream/{stremioType}/{source:regex(^(kitsu|mal|anilist|anidb)$)}:{animeId:int}.json")]
+    [HttpGet("stream/{stremioType}/{source:regex(^(kitsu|mal|anilist|anidb)$)}:{animeId:int}:{episodeNum:int}.json")]
+    public async Task<IActionResult> GetStreamAnime([ConfigFromBase64Json] ConfigModel config, string stremioType, string source, int animeId, int? episodeNum = null)
+    {
+        var userId = (Guid)HttpContext.Items["JellioUserId"]!;
+        var user = _userManager.GetUserById(userId);
+        if (user == null)
+        {
+            return Unauthorized();
+        }
+
+        AnimeMap? map;
+        try
+        {
+            map = await AnimeMapping.FindAsync(source, animeId, HttpContext.RequestAborted).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException or IOException)
+        {
+            LogBuffer.AddLog($"[Anime] Mapping unavailable: {ex.Message}", LogLevel.Warning);
+            return Ok(new { streams = Array.Empty<object>() });
+        }
+
+        if (map == null)
+        {
+            LogBuffer.AddLog($"[Anime] No mapping for {source}:{animeId}", LogLevel.Info);
+            return Ok(new { streams = Array.Empty<object>() });
+        }
+
+        var imdb = map.ImdbIds.FirstOrDefault();
+        if (episodeNum == null || map.Movie)
+        {
+            var movieIds = new Dictionary<string, string>();
+            if (imdb != null)
+            {
+                movieIds["Imdb"] = imdb;
+            }
+
+            if (map.TmdbMovieIds.Length > 0)
+            {
+                movieIds["Tmdb"] = map.TmdbMovieIds[0].ToString(CultureInfo.InvariantCulture);
+            }
+
+            var movies = movieIds.Count == 0 ? [] : _libraryManager.GetItemList(new InternalItemsQuery(user) { IncludeItemTypes = [BaseItemKind.Movie], HasAnyProviderId = movieIds });
+            if (movies.Count == 0 && imdb != null)
+            {
+                return await GetStreamImdbMovie(config, imdb[2..]);
+            }
+
+            return GetStreamsResult(userId, movies, config.AuthToken);
+        }
+
+        var seriesIds = new Dictionary<string, string>();
+        if (map.TvdbId is int tvdb)
+        {
+            seriesIds["Tvdb"] = tvdb.ToString(CultureInfo.InvariantCulture);
+        }
+
+        if (map.TmdbTvId is int tmdbTv)
+        {
+            seriesIds["Tmdb"] = tmdbTv.ToString(CultureInfo.InvariantCulture);
+        }
+
+        if (imdb != null)
+        {
+            seriesIds["Imdb"] = imdb;
+        }
+
+        var episodeInSeason = episodeNum.Value + map.EpisodeOffset;
+        var episodes = seriesIds.Count == 0 ? [] : FindEpisodes(user, seriesIds, map.Season, episodeInSeason);
+        LogBuffer.AddLog($"[Anime] {source}:{animeId} ep {episodeNum} -> S{map.Season?.ToString(CultureInfo.InvariantCulture) ?? "abs"}E{episodeInSeason}: {episodes.Count} match(es)", LogLevel.Info);
+        if (episodes.Count == 0 && imdb != null && map.Season is int season && season > 0)
+        {
+            return await GetStreamImdbTv(config, imdb[2..], season, episodeInSeason);
+        }
+
+        return GetStreamsResult(userId, episodes, config.AuthToken);
+    }
+
+    /// <summary>
+    /// Finds an episode of a series matched by any of the given provider ids. With no season the
+    /// episode number is treated as absolute, counted across the regular seasons in order.
+    /// </summary>
+    private IReadOnlyList<BaseItem> FindEpisodes(Jellyfin.Database.Implementations.Entities.User user, Dictionary<string, string> providerIds, int? season, int episode)
+    {
+        var series = _libraryManager.GetItemList(new InternalItemsQuery(user) { IncludeItemTypes = [BaseItemKind.Series], HasAnyProviderId = providerIds });
+        if (series.Count == 0)
+        {
+            return [];
+        }
+
+        var seriesIds = series.Select(s => s.Id).ToArray();
+        if (season != null)
+        {
+            return _libraryManager.GetItemList(new InternalItemsQuery(user)
+            {
+                IncludeItemTypes = [BaseItemKind.Episode],
+                AncestorIds = seriesIds,
+                ParentIndexNumber = season,
+                IndexNumber = episode,
+            });
+        }
+
+        var ordered = _libraryManager.GetItemList(new InternalItemsQuery(user) { IncludeItemTypes = [BaseItemKind.Episode], AncestorIds = seriesIds })
+            .Where(e => (e.ParentIndexNumber ?? 0) > 0 && e.IndexNumber != null)
+            .GroupBy(e => (e.ParentIndexNumber!.Value, e.IndexNumber!.Value))
+            .OrderBy(g => g.Key.Item1)
+            .ThenBy(g => g.Key.Item2)
+            .ToList();
+        return episode >= 1 && episode <= ordered.Count ? ordered[episode - 1].ToList() : [];
     }
 }
