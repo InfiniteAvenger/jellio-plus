@@ -3,11 +3,11 @@
 
 Stream your Jellyfin library directly in Stremio with seamless integration
 
-Jellio+ is a modern fork of [Vanchaxy's original Jellio plugin](https://github.com/vanchaxy/jellio), updated and enhanced for **Jellyfin 10.11.x** compatibility. This plugin creates a bridge between your Jellyfin media server and Stremio, allowing you to stream your personal media library directly within the Stremio interface.
+Jellio+ is a modern fork of [Vanchaxy's original Jellio plugin](https://github.com/vanchaxy/jellio), updated and enhanced for **Jellyfin 12.x** compatibility. This plugin creates a bridge between your Jellyfin media server and Stremio, allowing you to stream your personal media library directly within the Stremio interface.
 
 ## Features
 
-This fork is updated for **Jellyfin 10.11.2**.
+This fork is updated for **Jellyfin 12.x** (tested on 12.4.0). For Jellyfin 10.11, use release v1.4.0.
 
 - **Full Library Integration** - Access your entire Jellyfin movie and TV show collection in Stremio
 
@@ -16,6 +16,8 @@ This fork is updated for **Jellyfin 10.11.2**.
 - **Jellyseer Integration** - Optional integration with Jellyseer for content requests
   
 - **Multiple Formats** - Supports various video codecs and quality options.
+
+- **Watch Tracking** - Original-file streams go through Jellio, which reports playback to Jellyfin as the addon's user: resume points, Continue Watching and played state update, and plugins that listen to playback (e.g. Trakt) see the plays. The position is estimated from how far the player has read into the file, so it is approximate (to within roughly half a minute) rather than exact.
 
 
 ## How it Works:
