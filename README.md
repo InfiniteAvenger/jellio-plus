@@ -17,6 +17,8 @@ This fork is updated for **Jellyfin 12.x** (tested on 12.4.0). For Jellyfin 10.1
   
 - **Multiple Formats** - Supports various video codecs and quality options.
 
+- **Watch Tracking** - Original-file streams go through Jellio, which reports playback to Jellyfin as the addon's user: resume points, Continue Watching and played state update, and plugins that listen to playback (e.g. Trakt) see the plays. The position is estimated from how far the player has read into the file, so it is approximate (to within roughly half a minute) rather than exact.
+
 
 ## How it Works:
 

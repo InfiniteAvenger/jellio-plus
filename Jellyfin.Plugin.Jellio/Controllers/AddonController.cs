@@ -174,14 +174,16 @@ public class AddonController : ControllerBase
                 var audio = source.MediaStreams?.FirstOrDefault(s => s.Type == MediaStreamType.Audio && s.Index == source.DefaultAudioStreamIndex)
                     ?? source.MediaStreams?.FirstOrDefault(s => s.Type == MediaStreamType.Audio);
                 var audioCodec = audio?.Codec ?? string.Empty;
+                var fileName = Path.GetFileName(source.Path);
+                var playName = Uri.EscapeDataString(string.IsNullOrEmpty(fileName) ? "video" : fileName);
                 var result = new List<StreamDto>
                 {
                     new StreamDto
                     {
-                        Url = $"{baseUrl}/videos/{dto.Id}/stream?static=true&mediaSourceId={source.Id}&ApiKey={key}",
+                        Url = $"{baseUrl}/jellio/{Request.RouteValues["config"]}/play/{dto.Id:N}/{source.Id}/{playName}",
                         Name = "Jellio",
                         Description = $"{source.Name}\nOriginal file",
-                        BehaviorHints = new StreamBehaviorHints { NotWebReady = true, VideoSize = source.Size, Filename = Path.GetFileName(source.Path) },
+                        BehaviorHints = new StreamBehaviorHints { NotWebReady = true, VideoSize = source.Size, Filename = fileName },
                     },
                 };
                 if (NeedsAudioConversion(audioCodec))
